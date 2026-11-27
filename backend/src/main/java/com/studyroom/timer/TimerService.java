@@ -1,5 +1,7 @@
 package com.studyroom.timer;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -14,6 +16,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.function.UnaryOperator;
@@ -32,6 +35,8 @@ import java.util.function.UnaryOperator;
 @Service
 public class TimerService {
 
+    private static final Logger log = LoggerFactory.getLogger(TimerService.class);
+
     private static final String TIMER_PREFIX = "studyroom:timer:";
     private static final Duration TIMER_TTL = Duration.ofHours(24);
     private static final int MAX_RETRIES = 16;
@@ -48,54 +53,66 @@ public class TimerService {
     private final RoomService rooms;
     private final SimpMessagingTemplate messaging;
     private final Clock clock;
+    private final FocusSessionListener focusListener;
 
     @Autowired
     public TimerService(@Qualifier("roomRedisTemplate") RedisTemplate<String, String> redis,
                         ObjectMapper mapper,
                         RoomService rooms,
-                        SimpMessagingTemplate messaging) {
-        this(redis, mapper, rooms, messaging, Clock.systemUTC());
+                        SimpMessagingTemplate messaging,
+                        FocusSessionListener focusListener) {
+        this(redis, mapper, rooms, messaging, Clock.systemUTC(), focusListener);
     }
 
     TimerService(RedisTemplate<String, String> redis, ObjectMapper mapper,
                  RoomService rooms, SimpMessagingTemplate messaging, Clock clock) {
+        this(redis, mapper, rooms, messaging, clock, FocusSessionListener.NONE);
+    }
+
+    TimerService(RedisTemplate<String, String> redis, ObjectMapper mapper,
+                 RoomService rooms, SimpMessagingTemplate messaging, Clock clock,
+                 FocusSessionListener focusListener) {
         this.redis = Objects.requireNonNull(redis, "redis");
         this.mapper = Objects.requireNonNull(mapper, "mapper");
         this.rooms = Objects.requireNonNull(rooms, "rooms");
         this.messaging = Objects.requireNonNull(messaging, "messaging");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.focusListener = Objects.requireNonNull(focusListener, "focusListener");
     }
 
     /** Returns the latest authoritative state, completing an elapsed timer if needed. */
     public TimerState getState(String roomCode) {
-        return mutate(roomCode, state -> state.completeIfElapsed(clock.instant()));
+        Instant now = clock.instant();
+        return mutate(roomCode, now, state -> state.completeIfElapsed(now));
     }
 
     public TimerState start(String roomCode) {
-        return mutate(roomCode, state -> state.start(clock.instant()));
+        Instant now = clock.instant();
+        return mutate(roomCode, now, state -> state.start(now));
     }
 
     public TimerState pause(String roomCode) {
-        return mutate(roomCode, state -> state.pause(clock.instant()));
+        Instant now = clock.instant();
+        return mutate(roomCode, now, state -> state.pause(now));
     }
 
     public TimerState reset(String roomCode) {
-        return mutate(roomCode, TimerState::reset);
+        return mutate(roomCode, clock.instant(), TimerState::reset);
     }
 
     public TimerState switchPhase(String roomCode, TimerState.Phase phase) {
         Objects.requireNonNull(phase, "phase");
-        return mutate(roomCode, state -> state.switchTo(phase));
+        return mutate(roomCode, clock.instant(), state -> state.switchTo(phase));
     }
 
     /** Updates the room's timer lengths and auto-advance flag; callers must authorize the owner. */
     public TimerState updateSettings(String roomCode, int focusMinutes, int shortBreakMinutes,
                                      int longBreakMinutes, boolean autoAdvance) {
-        return mutate(roomCode, state -> state.withSettings(
+        return mutate(roomCode, clock.instant(), state -> state.withSettings(
                 focusMinutes, shortBreakMinutes, longBreakMinutes, autoAdvance));
     }
 
-    private TimerState mutate(String roomCode, UnaryOperator<TimerState> change) {
+    private TimerState mutate(String roomCode, Instant now, UnaryOperator<TimerState> change) {
         String code = normalize(roomCode);
         // Also ensures that an expired/nonexistent room cannot acquire a new timer.
         if (!rooms.roomExists(code)) {
@@ -125,10 +142,28 @@ public class TimerService {
                     Collections.singletonList(key), before, serialize(updated));
             if (Long.valueOf(1).equals(success)) {
                 messaging.convertAndSend(TOPIC_PREFIX + code + "/timer", updated);
+                // Only the request whose write won the compare-and-set reports the
+                // completions, so each focus phase is recorded exactly once.
+                if (updated.completedFocus() > current.completedFocus()) {
+                    reportFinishedFocus(code, current, updated, now);
+                }
                 return updated;
             }
         }
         throw new IllegalStateException("Timer was updated too frequently; retry the request");
+    }
+
+    private void reportFinishedFocus(String code, TimerState before, TimerState after, Instant now) {
+        List<TimerState.FinishedFocus> finished = before.focusPhasesFinishedBy(now);
+        int count = Math.min(finished.size(), after.completedFocus() - before.completedFocus());
+        for (TimerState.FinishedFocus focus : finished.subList(0, count)) {
+            try {
+                focusListener.focusCompleted(code, focus);
+            } catch (RuntimeException e) {
+                // History is best-effort: a database outage must never break the live timer.
+                log.warn("Could not record finished focus session for room {}", code, e);
+            }
+        }
     }
 
     private static String normalize(String roomCode) {

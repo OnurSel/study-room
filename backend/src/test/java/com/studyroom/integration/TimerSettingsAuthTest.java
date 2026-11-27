@@ -5,9 +5,12 @@ import com.studyroom.room.Room;
 import com.studyroom.room.RoomService;
 import com.studyroom.security.JwtAuthenticationFilter;
 import com.studyroom.security.JwtService;
+import com.studyroom.security.RateLimitFilter;
+import com.studyroom.security.RateLimitService;
 import com.studyroom.timer.TimerController;
 import com.studyroom.timer.TimerService;
 import com.studyroom.timer.TimerState;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -28,7 +31,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** Only the participant who created the room may change shared timer settings. */
 @WebMvcTest(TimerController.class)
-@Import({SecurityConfig.class, JwtAuthenticationFilter.class, JwtService.class})
+@Import({SecurityConfig.class, JwtAuthenticationFilter.class, JwtService.class, RateLimitFilter.class})
 @TestPropertySource(properties = "STUDYROOM_JWT_SECRET=0123456789abcdef0123456789abcdef-test")
 class TimerSettingsAuthTest {
 
@@ -39,6 +42,14 @@ class TimerSettingsAuthTest {
     @Autowired JwtService jwt;
     @MockBean TimerService timers;
     @MockBean RoomService rooms;
+    @MockBean RateLimitService limiter;
+
+    @BeforeEach
+    void allowAllByDefault() {
+        org.mockito.Mockito.when(limiter.allow(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.any())).thenReturn(true);
+    }
 
     private void roomOwnedBy(UUID owner) {
         Instant now = Instant.now();

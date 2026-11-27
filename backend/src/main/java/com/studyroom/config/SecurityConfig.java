@@ -3,6 +3,7 @@ package com.studyroom.config;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import com.studyroom.security.JwtAuthenticationFilter;
+import com.studyroom.security.RateLimitFilter;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -31,10 +32,21 @@ public class SecurityConfig {
         return registration;
     }
 
+    /** Same as above: the rate-limit filter runs only inside the security chain. */
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http, JwtAuthenticationFilter jwtFilter) throws Exception {
+    FilterRegistrationBean<RateLimitFilter> rateLimitFilterRegistration(RateLimitFilter filter) {
+        FilterRegistrationBean<RateLimitFilter> registration = new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
+    @Bean
+    SecurityFilterChain securityFilterChain(HttpSecurity http, JwtAuthenticationFilter jwtFilter,
+                                            RateLimitFilter rateLimitFilter) throws Exception {
         return http
                 .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class)
+                // After the JWT filter, so quotas are counted per verified participant.
+                .addFilterAfter(rateLimitFilter, JwtAuthenticationFilter.class)
                 // The API uses short-lived bearer tokens, not cookie-based sessions.
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session ->

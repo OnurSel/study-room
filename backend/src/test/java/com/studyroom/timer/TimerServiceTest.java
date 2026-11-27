@@ -120,4 +120,45 @@ class TimerServiceTest {
         assertNull(stored.get());
         verifyNoInteractions(messaging);
     }
+
+    @Test
+    void finishedFocusIsReportedExactlyOnce() {
+        List<TimerState.FinishedFocus> recorded = new java.util.ArrayList<>();
+        service = new TimerService(redis, mapper, rooms, messaging, clock,
+                (room, focus) -> recorded.add(focus));
+        service.start(ROOM);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(25 * 60 + 5));
+
+        service.getState(ROOM);
+        service.getState(ROOM); // second poll sees an already-completed timer
+
+        assertEquals(1, recorded.size());
+        assertEquals(NOW, recorded.get(0).startedAt());
+        assertEquals(NOW.plusSeconds(25 * 60), recorded.get(0).endedAt());
+    }
+
+    @Test
+    void historyFailureDoesNotBreakTheTimer() {
+        service = new TimerService(redis, mapper, rooms, messaging, clock,
+                (room, focus) -> { throw new IllegalStateException("database down"); });
+        service.start(ROOM);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(25 * 60 + 5));
+
+        TimerState completed = service.getState(ROOM);
+
+        assertEquals(TimerState.Status.COMPLETED, completed.status());
+    }
+
+    @Test
+    void pausingOrResettingWithoutFinishingRecordsNothing() {
+        List<TimerState.FinishedFocus> recorded = new java.util.ArrayList<>();
+        service = new TimerService(redis, mapper, rooms, messaging, clock,
+                (room, focus) -> recorded.add(focus));
+        service.start(ROOM);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(60));
+        service.pause(ROOM);
+        service.reset(ROOM);
+
+        assertTrue(recorded.isEmpty());
+    }
 }

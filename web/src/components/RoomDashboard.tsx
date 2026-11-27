@@ -11,7 +11,7 @@ import {
 import TimerSettingsPanel from './TimerSettingsPanel';
 import { currentStreak, formatDuration, recordFocus, todaySeconds } from '../lib/stats';
 import { disableNotifications, enableNotifications, notify, notifyEnabled, playChime, setSoundEnabled, soundEnabled } from '../lib/alerts';
-import { connectRoomLive, type ConnectionState } from '../lib/websocket';
+import { connectRoomLive, type ConnectionState, type RoomLiveConnection } from '../lib/websocket';
 
 type Props = {
   roomCode: string;
@@ -103,23 +103,32 @@ export default function RoomDashboard({ roomCode, roomName, token, participantId
   useEffect(() => {
     mounted.current = true;
     const interval = window.setInterval(() => setNow(Date.now()), 250);
-    const live = connectRoomLive(roomCode, token, {
-      onConnectionChange: setConnection,
-      onResync: refresh,
-      onTimer: () => { void refresh(); },
-      onTasks: () => { void refresh(); },
-      onPresence: () => { void refresh(); },
-      onError: (caught) => setError(caught.message),
-    });
+    // The server only lets room members subscribe to live updates, so join
+    // first and open the WebSocket afterwards (also on a failed join, so the
+    // connection state and error are shown instead of hanging).
+    let live: RoomLiveConnection | null = null;
+    let disposed = false;
+    const openLive = () => {
+      if (disposed) return;
+      live = connectRoomLive(roomCode, token, {
+        onConnectionChange: setConnection,
+        onResync: refresh,
+        onTimer: () => { void refresh(); },
+        onTasks: () => { void refresh(); },
+        onPresence: () => { void refresh(); },
+        onError: (caught) => setError(caught.message),
+      });
+    };
     void studyRoomApi.joinRoom(roomCode, token).then(refresh).catch((caught: unknown) => {
       if (mounted.current) setError(asMessage(caught));
       void refresh();
-    });
+    }).finally(openLive);
     return () => {
+      disposed = true;
       mounted.current = false;
       refreshVersion.current++;
       window.clearInterval(interval);
-      void live.disconnect();
+      void live?.disconnect();
       void studyRoomApi.leaveRoom(roomCode, token).catch(() => {});
     };
   }, [roomCode, token, refresh]);

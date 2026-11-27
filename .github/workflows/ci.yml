@@ -1,4 +1,3 @@
-# Skeleton: becomes meaningful once backend/pom.xml exists (Phase 0).
 name: CI
 on:
   push:
@@ -9,8 +8,9 @@ permissions:
   contents: read
 jobs:
   backend:
+    # Note: hashFiles() is not available in a job-level `if`; using it there
+    # made every run fail instantly as a "workflow file issue".
     runs-on: ubuntu-latest
-    if: hashFiles('backend/pom.xml') != ''
     defaults:
       run:
         working-directory: backend
@@ -23,3 +23,18 @@ jobs:
           cache: maven
           cache-dependency-path: backend/pom.xml
       - run: mvn --batch-mode --no-transfer-progress clean verify
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build

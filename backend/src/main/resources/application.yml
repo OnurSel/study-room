@@ -36,6 +36,9 @@ spring:
 
 server:
   port: ${PORT:8080}
+  # Behind Render's proxy: take the client IP from X-Forwarded-For (trusted
+  # internal proxies only) so per-IP rate limits see real clients.
+  forward-headers-strategy: native
   shutdown: graceful
   error:
     include-message: never

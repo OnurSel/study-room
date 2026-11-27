@@ -2,6 +2,8 @@ package com.studyroom.timer;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -163,11 +165,36 @@ public record TimerState(
      * previous deadline, so a client that polls late still sees the right phase.
      */
     public TimerState completeIfElapsed(Instant now) {
+        return advance(now, null);
+    }
+
+    /**
+     * One focus phase that ran to its deadline. {@code startedAt} is the
+     * deadline minus the phase length, i.e. net focus time; pauses are not
+     * part of the recorded interval.
+     */
+    public record FinishedFocus(Instant startedAt, Instant endedAt, int focusSeconds) { }
+
+    /**
+     * The focus phases that {@link #completeIfElapsed(Instant)} would finish at
+     * {@code now}, in order. Uses the same loop, so the two never disagree.
+     */
+    public List<FinishedFocus> focusPhasesFinishedBy(Instant now) {
+        List<FinishedFocus> finished = new ArrayList<>();
+        advance(now, finished);
+        return List.copyOf(finished);
+    }
+
+    private TimerState advance(Instant now, List<FinishedFocus> finishedFocus) {
         Objects.requireNonNull(now, "now");
         TimerState state = this;
         int steps = 0;
         while (state.status == Status.RUNNING && !now.isBefore(state.endsAt)) {
             Instant boundary = state.endsAt;
+            if (finishedFocus != null && state.phase == Phase.FOCUS) {
+                finishedFocus.add(new FinishedFocus(
+                        boundary.minusSeconds(state.durationSeconds), boundary, state.durationSeconds));
+            }
             TimerState finished = state.finishPhase();
             if (!state.autoAdvance || ++steps > MAX_CATCH_UP_STEPS) {
                 return finished;

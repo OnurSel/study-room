@@ -3,6 +3,7 @@ package com.studyroom.config;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
@@ -21,20 +22,28 @@ import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerCo
  * application instance. Before multi-instance deployment, replace it with
  * a broker strategy that shares messages between instances.
  *
- * IMPORTANT: Origin restrictions are not authentication. A later phase must
- * validate the anonymous JWT on STOMP CONNECT and authorize room subscriptions
- * and mutations independently of the HTTP handshake.
+ * Origin restrictions are not authentication: {@link StompAuthChannelInterceptor}
+ * verifies the anonymous JWT on STOMP CONNECT, allows SUBSCRIBE only to rooms
+ * the caller has joined, and rejects client SEND frames (changes use REST).
  */
 @Configuration
 @EnableWebSocketMessageBroker
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     private final String[] allowedOrigins;
+    private final StompAuthChannelInterceptor authInterceptor;
 
     public WebSocketConfig(
             @Value("${studyroom.websocket.allowed-origins:http://localhost:5173,http://127.0.0.1:5173}")
-            String allowedOrigins) {
+            String allowedOrigins,
+            StompAuthChannelInterceptor authInterceptor) {
         this.allowedOrigins = allowedOrigins.split("\\s*,\\s*");
+        this.authInterceptor = authInterceptor;
+    }
+
+    @Override
+    public void configureClientInboundChannel(ChannelRegistration registration) {
+        registration.interceptors(authInterceptor);
     }
 
     @Override
